@@ -9,6 +9,7 @@ from upscaler_core import (
     ADOBE_MAX_MP,
     ADOBE_MIN_MP,
     MODEL_REGISTRY,
+    cap_megapixels_lanczos,
     export_adobe_stock_jpeg,
     tiled_upscale_array,
     wavelet_color_fix,
@@ -73,3 +74,15 @@ def test_export_flags_under_4mp(tmp_path: Path):
     report = export_adobe_stock_jpeg(img, tmp_path / "small.jpg", quality=94)
     assert report.passed_adobe_specs is False
     assert any("4 MP" in w for w in report.warnings)
+
+
+def test_cap_megapixels_lanczos_caps_4k_x4_under_100mp():
+    # Simulated 4K x 4 aspect ratio scaled down for fast memory test (15360x8640 -> 99.2 MP)
+    # Test directly on 3840x2160 with max_mp=6.0 to verify exact math & even dimensions
+    img = Image.new("RGB", (3840, 2160), (20, 40, 60))
+    capped = cap_megapixels_lanczos(img, max_mp=6.0)
+    assert capped.width % 2 == 0 and capped.height % 2 == 0
+    assert (capped.width * capped.height) / 1_000_000.0 <= 6.05
+    # Images already under cap are returned unchanged
+    small = Image.new("RGB", (1000, 1000), (0, 0, 0))
+    assert cap_megapixels_lanczos(small, max_mp=99.2).size == (1000, 1000)

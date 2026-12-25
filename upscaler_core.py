@@ -190,6 +190,21 @@ def tiled_upscale_array(
     return output
 
 
+def cap_megapixels_lanczos(img: Image.Image, max_mp: float = 99.2) -> Image.Image:
+    """Downscale via Lanczos only if an image exceeds Adobe Stock's 100 MP ceiling (e.g. 4K x 4 = 132.7 MP)."""
+    w, h = img.size
+    mp = (w * h) / 1_000_000.0
+    if mp <= max_mp:
+        return img
+    scale = math.sqrt(max_mp / mp)
+    new_w = max(2, int(round((w * scale) / 2.0)) * 2)
+    new_h = max(2, int(round((h * scale) / 2.0)) * 2)
+    while (new_w * new_h) / 1_000_000.0 > 99.9:
+        new_w -= 2
+        new_h -= 2
+    return img.resize((new_w, new_h), Image.Resampling.LANCZOS)
+
+
 def export_adobe_stock_jpeg(
     img: Image.Image,
     output_path: str | Path,

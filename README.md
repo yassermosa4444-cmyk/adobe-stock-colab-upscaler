@@ -23,7 +23,8 @@ Direct Google Drive-to-Drive **full-4x** upscaling and **Adobe Stock sRGB JPEG**
 2. Go to **Runtime → Change runtime type → T4 GPU**.
 3. Run **Cells 1–3** to mount Drive, configure `BATCHES_CSV`, and audit your Google Flow input dimensions.
 4. Run **Cell 4 (100% Zoom Shootout)** on 2 samples from Batch 1 to visually compare all 3 models side-by-side at 100% zoom.
-5. Set `MODEL_CHOICE` in **Cell 2** to your winner and run **Cell 5** (full-4x batch export) and **Cell 6** (audit summary + CSV log).
+5. Set `MODEL_CHOICE` in **Cell 2** to your winner and run **Cell 5** (full-4x batch export with automatic `<= 99.2 MP` Lanczos cap for 4K inputs) and **Cell 6** (audit summary + CSV log).
+6. *(Optional)* Run **Cell 7** to push finished JPEGs directly cloud-to-cloud from Drive to Adobe Stock SFTP (flat root, resume-safe ledger).
 
 ## Pre-Upload Adobe Stock QA Checklist
 - Inspect tech/office images with monitors or whiteboards at **100% zoom** and drop any with garbled AI text, malformed hands, or accidental logos.

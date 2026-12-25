@@ -64,6 +64,7 @@ USE_1X_DEJPG_PREPASS = False #@param {type:"boolean"}
 APPLY_WAVELET_COLOR_FIX = True #@param {type:"boolean"}
 
 #@markdown ### Full 4x Tiling & Adobe Stock sRGB JPEG Settings (Zero Grain)
+MAX_TARGET_MP = 99.2 #@param {type:"number"}
 JPEG_QUALITY = 94 #@param {type:"slider", min:88, max:98, step:1}
 TILE_SIZE = 0 #@param {type:"integer"}
 TILE_OVERLAP = 32 #@param {type:"integer"}
@@ -119,15 +120,13 @@ def load_spandrel_model(model_name: str, cache_dir: str):
 
 
 def run_spandrel_image(img_pil: Image.Image, model, use_fp16: bool, scale: int, tile_size: int, tile_overlap: int) -> Image.Image:
-    rgb = np.asarray(convert_to_srgb_rgb(img_pil), dtype=np.uint8)
+    rgb = np.array(convert_to_srgb_rgb(img_pil), dtype=np.uint8, copy=True)
 
     def _infer_tile(tile_rgb: np.ndarray) -> np.ndarray:
-        t = torch.from_numpy(tile_rgb).permute(2, 0, 1).unsqueeze(0).float().div_(255.0).cuda()
-        if use_fp16:
-            t = t.half()
-        with torch.no_grad():
+        t = torch.from_numpy(np.ascontiguousarray(tile_rgb)).permute(2, 0, 1).unsqueeze(0).float().div(255.0).cuda()
+        with torch.inference_mode(), torch.amp.autocast("cuda", dtype=torch.float16):
             out = model(t)
-        out_np = out.squeeze(0).float().clamp_(0.0, 1.0).mul_(255.0).round().byte().permute(1, 2, 0).cpu().numpy()
+        out_np = out.squeeze(0).float().clamp(0.0, 1.0).mul(255.0).round().byte().permute(1, 2, 0).cpu().numpy()
         del t, out
         return out_np
 
@@ -269,8 +268,9 @@ for batch_name in BATCHES:
 
         t0 = time.time()
         with Image.open(src_path) as raw_img:
+            raw_img.load()
             in_w, in_h = raw_img.size
-            work_img = convert_to_srgb_rgb(raw_img)
+            work_img = convert_to_srgb_rgb(raw_img.copy())
 
         if dejpg_model is not None:
             work_img = run_spandrel_image(work_img, dejpg_model, dejpg_fp16, scale=1, tile_size=512, tile_overlap=32)
@@ -279,6 +279,7 @@ for batch_name in BATCHES:
         if use_color_fix:
             up_img = wavelet_color_fix(up_img, work_img)
 
+        up_img = cap_megapixels_lanczos(up_img, max_mp=MAX_TARGET_MP)
         report = export_adobe_stock_jpeg(up_img, out_path, quality=JPEG_QUALITY)
         elapsed = round(time.time() - t0, 1)
 
@@ -338,6 +339,62 @@ else:
     print(f"\\nTotal: {len(df)} | Adobe Stock Compliant: {passed} | Warnings: {warned}")
 """
 
+
+CELL_7_SFTP = """#@title 7. Optional: Cloud-to-Cloud SFTP Push Directly to Adobe Stock (Zero Local Download)
+import getpass
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+#@markdown ### Adobe Stock SFTP Settings (from Contributor Portal -> Upload -> SFTP)
+SFTP_HOST = "sftp.contributor.adobestock.com" #@param {type:"string"}
+SFTP_PORT = 22 #@param {type:"integer"}
+SFTP_USERNAME = "" #@param {type:"string"}
+DRY_RUN = True #@param {type:"boolean"}
+
+subprocess.check_call([sys.executable, "-m", "pip", "install", "-q", "paramiko"])
+import paramiko
+
+ready_files = []
+for batch_name in BATCHES:
+    out_batch_name = batch_name.replace("_Source_4K_Folder", "_Ready").replace("_4K_Folder", "_Ready")
+    out_dir = Path(OUTPUT_ROOT) / out_batch_name
+    if out_dir.exists():
+        ready_files.extend(sorted(out_dir.glob("*.jpg")))
+
+ledger_path = Path(OUTPUT_ROOT) / "_logs" / "sftp_uploaded.json"
+uploaded = set(json.loads(ledger_path.read_text(encoding="utf-8"))) if ledger_path.exists() else set()
+pending = [p for p in ready_files if p.name not in uploaded]
+print(f"Found {len(ready_files)} ready JPEGs | Already uploaded: {len(uploaded)} | Pending: {len(pending)}")
+
+if DRY_RUN:
+    print("DRY_RUN=True — no files uploaded. Uncheck DRY_RUN and re-run to push flat to Adobe Stock SFTP root.")
+    for p in pending[:10]:
+        print(f"  [WOULD UPLOAD] {p.name} ({p.stat().st_size / (1024*1024):.2f} MB)")
+else:
+    if not SFTP_USERNAME.strip():
+        raise ValueError("Enter your Adobe Stock SFTP Contributor ID in SFTP_USERNAME above.")
+    sftp_password = getpass.getpass("Paste your Adobe Stock SFTP generated password (hidden): ").strip()
+
+    transport = paramiko.Transport((SFTP_HOST.strip(), int(SFTP_PORT)))
+    transport.connect(username=SFTP_USERNAME.strip(), password=sftp_password)
+    sftp = paramiko.SFTPClient.from_transport(transport)
+    try:
+        for idx, local_path in enumerate(pending, start=1):
+            remote_name = local_path.name  # Flat root upload (no subfolders!)
+            print(f"[{idx}/{len(pending)}] Uploading {remote_name} ({local_path.stat().st_size / (1024*1024):.2f} MB)...")
+            sftp.put(str(local_path), remote_name)
+            uploaded.add(remote_name)
+            ledger_path.parent.mkdir(parents=True, exist_ok=True)
+            ledger_path.write_text(json.dumps(sorted(uploaded), indent=2), encoding="utf-8")
+        print(f"\\nDone! Uploaded {len(pending)} files directly from Drive -> Adobe Stock SFTP root.")
+        print("Next: Open Adobe Stock Contributor Portal -> Uploaded Files -> New tab to add metadata, check 'Created using generative AI tools', and Submit.")
+    finally:
+        sftp.close()
+        transport.close()
+"""
+
 notebook = {
     "nbformat": 4,
     "nbformat_minor": 5,
@@ -370,6 +427,7 @@ notebook = {
         code_cell(CELL_4_SHOOTOUT, form_title="4. 100% Zoom Shootout"),
         code_cell(CELL_5_BATCH_RUN, form_title="5. Full-4x Batch Run"),
         code_cell(CELL_6_SUMMARY, form_title="6. Audit Summary"),
+        code_cell(CELL_7_SFTP, form_title="7. SFTP Push to Adobe Stock"),
     ],
 }
 
